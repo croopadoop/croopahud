@@ -1,0 +1,144 @@
+local bhs_hud_render_pipeline_index, arszi_psy_health, bhs_health, bhs_maxhp
+local croopahud_debug               = "CROOPAHUD: "
+
+local croopahud_autohide_tg_ms      = 5000
+local croopahud_next_poll_tg        = 0
+local croopahud_polling_rate_ms     = 500
+
+local croopahud_health_threshold    = 0.99
+local croopahud_psy_threshold       = 0.95
+local croopahud_radiation_threshold = 0.20
+local croopahud_stamina_threshold   = 0.60
+
+local function find_upvalue_index(fn, name)
+    local i = 1
+    while true do
+        local n, v = debug.getupvalue(fn, i)
+        if not n then return nil end -- if n is null, then we've reached the end of the debug list
+        if n == name then return i end
+        i = i + 1
+    end
+end
+
+--[[
+Actor status detection. Determines if the actor is doing anything that may require seeing the HUD.
+- Health
+- Psy
+- Radiation
+- Stamina
+]] --
+
+local function actor_is_maimed()
+    for k, v in pairs(bhs_health) do
+        if v < bhs_maxhp[k] then
+            return true
+        end
+    end
+    return false
+end
+
+local function get_health()
+    return db.actor.health
+end
+
+local function show_health(health, maimed_status)
+    return maimed_status or health <= croopahud_health_threshold
+end
+
+local function handle_health()
+    local current_hp = get_health()
+    local is_maimed = actor_is_maimed()
+    return show_health(current_hp, is_maimed)
+end
+
+local function get_psy()
+    if arszi_psy_health ~= nil then
+        return arszi_psy.get_psy_health()
+    else
+        return db.actor.psy_health
+    end
+end
+
+local function show_psy(threshold, psy_health)
+    return psy_health <= threshold
+end
+
+local function handle_psy()
+    local current_psy = get_psy()
+    return show_psy(croopahud_psy_threshold, current_psy)
+end
+
+local function get_radiation()
+    return db.actor.radiation
+end
+
+local function show_radiation(threshold, radiation_dmg)
+    return radiation_dmg >= threshold
+end
+
+local function handle_radiation()
+    local current_radiation = get_radiation()
+    return show_radiation(croopahud_radiation_threshold, current_radiation)
+end
+
+local function get_stamina()
+    return db.actor.power
+end
+
+local function show_stamina(threshold, stamina_left)
+    return stamina_left <= threshold
+end
+
+local function handle_stamina()
+    local current_stamina = get_stamina()
+    return show_stamina(croopahud_stamina_threshold, current_stamina)
+end
+
+-- The heart of my mod. Polls the actor every 500ms to determine whether to show the HUD or not.
+local function croopahud_tick()
+    local tg = time_global()
+    if tg < croopahud_next_poll_tg then
+        return
+    end
+
+    croopahud_next_poll_tg = tg + croopahud_polling_rate_ms
+
+    if bhs_health == nil or bhs_maxhp == nil then
+        bhs_health = zzz_player_injuries and zzz_player_injuries.health
+        bhs_maxhp = zzz_player_injuries and zzz_player_injuries.maxhp
+    end
+
+    if bhs_health == nil or bhs_maxhp == nil then
+        printf(croopahud_debug .. "- Croopahud Tick - Unable to read BHS value tables.")
+        return
+    end
+
+    local render_hud = handle_stamina() or handle_health() or handle_psy() or handle_radiation()
+
+    if render_hud then
+        printf(croopahud_debug .. "HUD should render.")
+    else
+        printf(croopahud_debug .. "HUD should not render.")
+    end
+end
+
+local function override_bhs_render_pipeline()
+    if actor_on_update then
+        bhs_hud_render_pipeline_index = find_upvalue_index(actor_on_update, "HUDUpdate")
+    end
+
+    if bhs_hud_render_pipeline_index == nil then
+        printf(croopahud_debug .. "Could not find body health system upvalues.")
+        return
+    end
+
+    debug.setupvalue(actor_on_update, bhs_hud_render_pipeline_index, function() end)
+end
+
+local function croopahud_handle_deps()
+    arszi_psy_health = arszi_psy and arszi_psy.get_psy_health
+    override_bhs_render_pipeline()
+end
+
+RegisterScriptCallback("actor_on_first_update", croopahud_handle_deps)
+RegisterScriptCallback("actor_on_update", croopahud_tick)
