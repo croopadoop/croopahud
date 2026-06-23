@@ -151,6 +151,29 @@ local function croopahud_set_psy_bar_visible(show)
     end
 end
 
+-- The ammo counter, ammo icon, and fire mode indicator are also native engine HUD
+-- elements (m_ui_weapon_cur_ammo / m_ui_weapon_icon / m_fire_mode on m_ui_hud_states),
+-- not BHS CustomStatics. Unlike the psy bar they're real CUIWindow-derived objects
+-- (other addons reposition them via GetWndPos/SetWndPos), so they take a normal
+-- :Show()/:Hide() rather than a boolean property.
+local function croopahud_set_ammo_hud_visible(show)
+    local maingameui = ActorMenu.get_maingame()
+    if not (maingameui and maingameui.m_ui_hud_states) then
+        return
+    end
+
+    local hud_states = maingameui.m_ui_hud_states
+    if hud_states.m_ui_weapon_cur_ammo then
+        hud_states.m_ui_weapon_cur_ammo:Show(show)
+    end
+    if hud_states.m_ui_weapon_icon then
+        hud_states.m_ui_weapon_icon:Show(show)
+    end
+    if hud_states.m_fire_mode then
+        hud_states.m_fire_mode:Show(show)
+    end
+end
+
 local function croopahud_manage_autohide_tg(tg)
     if croopahud_render_hud then
         croopahud_autohide_tg_ms = 0
@@ -169,6 +192,7 @@ local function croopahud_reassert_bhs_visibility()
     local show = croopahud_should_show(tg)
     croopahud_set_bhs_visible(show)
     croopahud_set_psy_bar_visible(show)
+    croopahud_set_ammo_hud_visible(show)
 end
 
 local function croopahud_install_bhs_update_hook()
