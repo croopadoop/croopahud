@@ -1,29 +1,17 @@
-local bhs_hud_render_pipeline_index, arszi_psy_health, bhs_health, bhs_maxhp, croopahud_bhs_xml
+local arszi_psy_health, bhs_health, bhs_maxhp, bhs_timedhp
 local croopahud_debug               = "CROOPAHUD: "
 
-local croopahud_alpha               = 255
+local croopahud_render_hud          = false
 local croopahud_autohide_tg_ms      = 0
 local croopahud_autohide_ms         = 5000
-local croopahud_fade_ms             = 3000
-local croopahud_last_render_tg_ms   = 0
 local croopahud_next_poll_tg_ms     = 0
 local croopahud_polling_rate_ms     = 500
-local croopahud_render_hud          = false
+local croopahud_bhs_hooked          = false
 
 local croopahud_health_threshold    = 0.99
 local croopahud_psy_threshold       = 0.95
 local croopahud_radiation_threshold = 0.20
 local croopahud_stamina_threshold   = 0.60
-
-local function find_upvalue_index(fn, name)
-    local i = 1
-    while true do
-        local n, v = debug.getupvalue(fn, i)
-        if not n then return nil end -- if n is null, then we've reached the end of the debug list
-        if n == name then return i end
-        i = i + 1
-    end
-end
 
 --[[
   Actor status detection. Determines if the actor is doing anything that may require seeing the HUD.
@@ -35,7 +23,10 @@ end
 
 local function actor_is_maimed()
     for k, v in pairs(bhs_health) do
-        if v < bhs_maxhp[k] then
+        -- timedhp > 0 means part of this limb's HP is a temporary bandage bonus that
+        -- hasn't converted to permanent health yet (BHS's own "hide if healthy" check
+        -- uses the same health<maxhp OR timedhp>0 condition, zzz_player_injuries.script:854).
+        if v < bhs_maxhp[k] or (bhs_timedhp and bhs_timedhp[k] > 0) then
             return true
         end
     end
@@ -99,97 +90,111 @@ local function handle_stamina()
     return show_stamina(croopahud_stamina_threshold, current_stamina)
 end
 
-
-local function override_bhs_render_pipeline()
-    if actor_on_update then
-        bhs_hud_render_pipeline_index = find_upvalue_index(actor_on_update, "HUDUpdate")
-    end
-
-    if bhs_hud_render_pipeline_index == nil then
-        printf(croopahud_debug .. "Could not find body health system upvalues.")
-        return
-    end
-
-    debug.setupvalue(actor_on_update, bhs_hud_render_pipeline_index, function() end)
-end
-
 --[[
   Custom rendering:
-  - Parses the XML for BHS
-  - Controls the alpha channel of the HUD elements to control a fade-out effect when nothing is affecting the player.
+  - Toggles BHS's existing custom statics via :Show()/:wnd() instead of any color/alpha channel.
+  - Suppresses BHS's own re-show by wrapping its actor_on_update, the same technique ERA Immersive HUD uses.
   ]] --
 
 local croopahud_bhs_bars = {
-    { customstatic = "bhs_health_bar",                stylename = "bhs_health",                handle = nil, visible = false },
-    { customstatic = "bhs_stamina_bar",               stylename = "bhs_stamina",               handle = nil, visible = false },
-    { customstatic = "bhs_health_head_bar",           stylename = "bhs_health_bodypart",       handle = nil, visible = false },
-    { customstatic = "bhs_health_torso_bar",          stylename = "bhs_health_bodypart",       handle = nil, visible = false },
-    { customstatic = "bhs_health_leftarm_bar",        stylename = "bhs_health_bodypart",       handle = nil, visible = false },
-    { customstatic = "bhs_health_rightarm_bar",       stylename = "bhs_health_bodypart",       handle = nil, visible = false },
-    { customstatic = "bhs_health_leftleg_bar",        stylename = "bhs_health_bodypart",       handle = nil, visible = false },
-    { customstatic = "bhs_health_rightleg_bar",       stylename = "bhs_health_bodypart",       handle = nil, visible = false },
-    { customstatic = "bhs_health_head_bar_green",     stylename = "bhs_health_bodypart_green", handle = nil, visible = false },
-    { customstatic = "bhs_health_torso_bar_green",    stylename = "bhs_health_bodypart_green", handle = nil, visible = false },
-    { customstatic = "bhs_health_leftarm_bar_green",  stylename = "bhs_health_bodypart_green", handle = nil, visible = false },
-    { customstatic = "bhs_health_rightarm_bar_green", stylename = "bhs_health_bodypart_green", handle = nil, visible = false },
-    { customstatic = "bhs_health_leftleg_bar_green",  stylename = "bhs_health_bodypart_green", handle = nil, visible = false },
-    { customstatic = "bhs_health_rightleg_bar_green", stylename = "bhs_health_bodypart_green", handle = nil, visible = false },
+    "bhs_health_bar",
+    "bhs_stamina_bar",
+    "bhs_health_head_bar",
+    "bhs_health_torso_bar",
+    "bhs_health_leftarm_bar",
+    "bhs_health_rightarm_bar",
+    "bhs_health_leftleg_bar",
+    "bhs_health_rightleg_bar",
+    "bhs_health_head_bar_green",
+    "bhs_health_torso_bar_green",
+    "bhs_health_leftarm_bar_green",
+    "bhs_health_rightarm_bar_green",
+    "bhs_health_leftleg_bar_green",
+    "bhs_health_rightleg_bar_green",
+    "bhs_health_bar_bg",
+    "bhs_stamina_bar_bg",
+    "bhs_health_head_bar_bg",
+    "bhs_health_torso_bar_bg",
+    "bhs_health_leftarm_bar_bg",
+    "bhs_health_rightarm_bar_bg",
+    "bhs_health_leftleg_bar_bg",
+    "bhs_health_rightleg_bar_bg",
+    "body_health_system",
 }
 
-local function croopahud_get_bhs_xml()
-    if croopahud_bhs_xml == nil then
-        croopahud_bhs_xml = CScriptXmlInit()
-        croopahud_bhs_xml:ParseFile("ui_body_health.xml") -- Mutates CScriptXmlInit to load in BHS elements
-    end
-    return croopahud_bhs_xml
-end
-
-local function croopahud_render_bhs_bars()
+local function croopahud_set_bhs_visible(show)
     local hud = get_hud()
     if not hud then
         return
     end
 
-    for _, bar in ipairs(croopahud_bhs_bars) do
-        local custom_static = hud:GetCustomStatic(bar.customstatic)
-        if custom_static then
-            if not bar.visible or bar.handle == nil then
-                bar.handle = croopahud_bhs_xml:InitProgressBar(bar.stylename, custom_static:wnd())
+    for _, name in ipairs(croopahud_bhs_bars) do
+        local cs = hud:GetCustomStatic(name)
+        if cs then
+            local wnd = cs:wnd()
+            if wnd then
+                wnd:Show(show)
             end
-            bar.visible = true
-            bar.handle:SetColor(GetARGB(croopahud_alpha, 255, 255, 255))
-        else
-            bar.visible = false
         end
+    end
+end
+
+-- The psy bar isn't a BHS CustomStatic at all -- it's the engine's native HUD indicator,
+-- toggled via a plain boolean property (m_ui_hud_states.m_ui_psy_bar_show), not a window
+-- object. BHS already disables the native health/stamina bars the same way (replacing them
+-- with its own custom statics), but leaves m_ui_psy_bar_show commented out/untouched
+-- (zzz_player_injuries.script:1570), which is why it stays visible regardless of croopahud.
+local function croopahud_set_psy_bar_visible(show)
+    local maingameui = ActorMenu.get_maingame()
+    if maingameui and maingameui.m_ui_hud_states then
+        maingameui.m_ui_hud_states.m_ui_psy_bar_show = show
     end
 end
 
 local function croopahud_manage_autohide_tg(tg)
     if croopahud_render_hud then
         croopahud_autohide_tg_ms = 0
-    else
-        if croopahud_autohide_tg_ms == 0 then
-            croopahud_autohide_tg_ms = tg + croopahud_autohide_ms
-        end
+    elseif croopahud_autohide_tg_ms == 0 then
+        croopahud_autohide_tg_ms = tg + croopahud_autohide_ms
     end
 end
 
-local function croopahud_manage_fade(tg, dt)
-    if croopahud_render_hud then
-        croopahud_alpha = 255
-    elseif tg >= croopahud_autohide_tg_ms then
-        if croopahud_alpha > 0 then
-            local step = 255 * dt / croopahud_fade_ms
-            croopahud_alpha = math.max(croopahud_alpha - step, 0)
-        end
+local function croopahud_should_show(tg)
+    return croopahud_render_hud or tg < croopahud_autohide_tg_ms
+end
+
+local function croopahud_reassert_bhs_visibility()
+    local tg = time_global()
+    croopahud_manage_autohide_tg(tg)
+    local show = croopahud_should_show(tg)
+    croopahud_set_bhs_visible(show)
+    croopahud_set_psy_bar_visible(show)
+end
+
+local function croopahud_install_bhs_update_hook()
+    if croopahud_bhs_hooked then
+        return
     end
-    return croopahud_alpha
+
+    if not (zzz_player_injuries and zzz_player_injuries.actor_on_update) then
+        return
+    end
+
+    local original = zzz_player_injuries.actor_on_update
+    local wrapped = function(...)
+        original(...)
+        pcall(croopahud_reassert_bhs_visibility)
+    end
+
+    UnregisterScriptCallback("actor_on_update", original)
+    RegisterScriptCallback("actor_on_update", wrapped)
+    zzz_player_injuries.actor_on_update = wrapped
+    croopahud_bhs_hooked = true
 end
 
 local function croopahud_handle_deps()
     arszi_psy_health = arszi_psy and arszi_psy.get_psy_health
-    override_bhs_render_pipeline()
-    croopahud_get_bhs_xml()
+    croopahud_install_bhs_update_hook()
 end
 
 -- The heart of my mod. Polls the actor every 500ms to determine whether to show the HUD or not.
@@ -205,6 +210,7 @@ local function croopahud_tick()
     if bhs_health == nil or bhs_maxhp == nil then
         bhs_health = zzz_player_injuries and zzz_player_injuries.health
         bhs_maxhp = zzz_player_injuries and zzz_player_injuries.maxhp
+        bhs_timedhp = zzz_player_injuries and zzz_player_injuries.timedhp
     end
 
     if bhs_health == nil or bhs_maxhp == nil then
@@ -213,17 +219,8 @@ local function croopahud_tick()
     end
 
     croopahud_render_hud = handle_stamina() or handle_health() or handle_psy() or handle_radiation()
-end
-
-local function croopahud_render_tick()
-    local tg = time_global()
-    local dt = tg - croopahud_last_render_tg_ms
-
-    croopahud_manage_autohide_tg(tg)
-    croopahud_manage_fade(tg, dt)
-    croopahud_render_bhs_bars()
+    croopahud_install_bhs_update_hook() -- retry in case BHS wasn't ready at actor_on_first_update
 end
 
 RegisterScriptCallback("actor_on_first_update", croopahud_handle_deps)
 RegisterScriptCallback("actor_on_update", croopahud_tick)
-RegisterScriptCallback("actor_on_update", croopahud_render_tick)
